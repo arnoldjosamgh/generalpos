@@ -39,7 +39,7 @@ if (process.env.DATABASE_URL) {
 }
 
 let db;
-const CURRENT_VERSION = 156;
+const CURRENT_VERSION = 160;
 
 if (config.dbType === 'postgres') {
     const poolConfig = {
@@ -715,7 +715,8 @@ const schema = [
         payment_method TEXT DEFAULT 'CASH', amount_paid REAL DEFAULT 0,
         buyer_name TEXT, buyer_phone TEXT, served_by TEXT, waiter_id INTEGER,
         invoice_number INTEGER, discount_amount REAL DEFAULT 0, client_uuid TEXT,
-        split_cash_amount REAL DEFAULT 0, split_second_amount REAL DEFAULT 0, split_second_method TEXT DEFAULT ''
+        split_cash_amount REAL DEFAULT 0, split_second_amount REAL DEFAULT 0, split_second_method TEXT DEFAULT '',
+        split_first_method TEXT DEFAULT 'CASH'
     )`,
     `CREATE TABLE IF NOT EXISTS schedules (
         id SERIAL PRIMARY KEY, employee_id INTEGER, shift_date TEXT,
@@ -1839,12 +1840,17 @@ function runMigrations(fromVersion) {
         const alterSplitMethod = config.dbType === 'postgres'
             ? "ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS split_second_method TEXT DEFAULT ''"
             : "ALTER TABLE pos_orders ADD COLUMN split_second_method TEXT DEFAULT ''";
+        const alterSplitFirstMethod = config.dbType === 'postgres'
+            ? "ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS split_first_method TEXT DEFAULT 'CASH'"
+            : "ALTER TABLE pos_orders ADD COLUMN split_first_method TEXT DEFAULT 'CASH'";
 
         db.run(alterSplitCash, () => {
             db.run(alterSplitSec, () => {
                 db.run(alterSplitMethod, () => {
-                    db.run('INSERT OR REPLACE INTO system_info (key, value) VALUES (?, ?)', ['version', '149'], () => {
-                        console.log('Migration to v149 complete: Added split payment columns on pos_orders.');
+                    db.run(alterSplitFirstMethod, () => {
+                        db.run('INSERT OR REPLACE INTO system_info (key, value) VALUES (?, ?)', ['version', '149'], () => {
+                            console.log('Migration to v149 complete: Added split payment columns on pos_orders.');
+                        });
                     });
                 });
             });
@@ -2306,6 +2312,15 @@ function runMigrations(fromVersion) {
             });
         }
     }
+
+    if (fromVersion < 160) {
+        const alterSplitFirst = config.dbType === 'postgres'
+            ? "ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS split_first_method TEXT DEFAULT 'CASH'"
+            : "ALTER TABLE pos_orders ADD COLUMN split_first_method TEXT DEFAULT 'CASH'";
+        db.run(alterSplitFirst, () => {
+            db.run('INSERT OR REPLACE INTO system_info (key, value) VALUES (?, ?)', ['version', '160'], () => {});
+        });
+    }
 }
 
 initDb();
@@ -2424,6 +2439,9 @@ if (config.dbType === 'postgres') {
                             ).catch(() => {});
                             await sc_client.query(
                                 `ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS split_second_method TEXT DEFAULT ''`
+                            ).catch(() => {});
+                            await sc_client.query(
+                                `ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS split_first_method TEXT DEFAULT 'CASH'`
                             ).catch(() => {});
                             // Ensure Supervisor has full admin privileges in roles_config
                             await sc_client.query(`

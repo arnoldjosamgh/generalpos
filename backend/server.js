@@ -3139,6 +3139,7 @@ app.get("/api/receipt/details/:id", authenticateToken, (req, res) => {
             po.split_cash_amount,
             po.split_second_amount,
             po.split_second_method,
+            COALESCE(NULLIF(po.split_first_method, ''), 'CASH') AS split_first_method,
             CASE 
               WHEN po.served_by IS NOT NULL AND TRIM(po.served_by) != '' THEN po.served_by
               WHEN t.recorded_by = 9999 THEN 'System Technician' 
@@ -5269,9 +5270,49 @@ const checkoutHandlerFn = async (req, res) => {
     ? Math.max(0, (parseFloat(req.body.original_total || total_amount) || 0) - (parseFloat(amount_paid) || 0))
     : 0;
 
-  const split_cash_amount = payment_method === "SPLIT" ? (parseFloat(req.body.split_cash_amount) || 0) : 0;
-  const split_second_amount = payment_method === "SPLIT" ? (parseFloat(req.body.split_second_amount) || 0) : 0;
-  const split_second_method = payment_method === "SPLIT" ? String(req.body.split_second_method || "MOBILE MONEY").toUpperCase() : "";
+  const normalizeSplitMethod = (m) => {
+    const raw = String(m || "").trim().toUpperCase();
+    if (raw === "MOMO" || raw === "MOBILE MONEY" || raw === "MOBILE_MONEY") return "MOBILE MONEY";
+    if (raw === "CARD" || raw === "VISA" || raw === "VISA / CARD") return "CARD";
+    if (raw === "CREDIT") return "CREDIT";
+    return "CASH";
+  };
+  const formatSplitLabel = (m) => {
+    if (m === "MOBILE MONEY") return "Mobile Money";
+    if (m === "CARD") return "Card";
+    if (m === "CREDIT") return "Credit";
+    return "Cash";
+  };
+
+  let split_first_method = "";
+  let split_cash_amount = 0;
+  let split_second_amount = 0;
+  let split_second_method = "";
+  if (payment_method === "SPLIT") {
+    let m1 = normalizeSplitMethod(req.body.split_first_method || "CASH");
+    let a1 = parseFloat(req.body.split_first_amount !== undefined ? req.body.split_first_amount : req.body.split_cash_amount) || 0;
+    let m2 = normalizeSplitMethod(req.body.split_second_method || "MOBILE MONEY");
+    let a2 = parseFloat(req.body.split_second_amount) || 0;
+
+    if (m1 === m2) {
+      return res.status(400).json({ error: "Split payment requires two different payment types." });
+    }
+    if (a1 < 0 || a2 < 0 || (a1 + a2) <= 0) {
+      return res.status(400).json({ error: "Split payment amounts must be positive." });
+    }
+    if (m2 !== "CREDIT" && (a1 + a2) + 0.01 < total_amount) {
+      return res.status(400).json({ error: "Split payment total is less than the order total." });
+    }
+    // Keep CASH in the first leg when one leg is CASH for backward compatibility
+    if (m1 !== "CASH" && m2 === "CASH") {
+      [m1, m2] = [m2, m1];
+      [a1, a2] = [a2, a1];
+    }
+    split_first_method = m1;
+    split_cash_amount = a1;
+    split_second_method = m2;
+    split_second_amount = a2;
+  }
 
   if (!items || items.length === 0)
     return res.status(400).json({ error: "Cart is empty" });
@@ -5311,6 +5352,16 @@ const checkoutHandlerFn = async (req, res) => {
   const effectiveIsDelivery = payment_method === "INVOICE" ? false : is_delivery;
 
   try {
+    // Ensure split_first_method exists on this schema before inserting into pos_orders
+    if (!ensureCashierShiftsSchema._splitColsEnsured) ensureCashierShiftsSchema._splitColsEnsured = new Set();
+    if (!ensureCashierShiftsSchema._splitColsEnsured.has(currentSchema)) {
+      const alterSql = Boolean(db.pool)
+        ? "ALTER TABLE pos_orders ADD COLUMN IF NOT EXISTS split_first_method TEXT DEFAULT 'CASH'"
+        : "ALTER TABLE pos_orders ADD COLUMN split_first_method TEXT DEFAULT 'CASH'";
+      await new Promise((resolve) => db.run(alterSql, [], () => resolve()));
+      ensureCashierShiftsSchema._splitColsEnsured.add(currentSchema);
+    }
+
     // ── 1. Claim a recycled receipt ID if one is available ─────────────────
     // Done OUTSIDE the transaction so we don't hold a lock while deciding
     let recycledId = null;
@@ -5349,7 +5400,7 @@ const checkoutHandlerFn = async (req, res) => {
         description = `POS Sale (DISCOUNT: UGX ${paid.toLocaleString()})`;
       } else if (payment_method === "SPLIT") {
         const isSplitCredit = split_second_method === "CREDIT";
-        description = `POS Sale (SPLIT: Cash UGX ${split_cash_amount.toLocaleString()} + ${split_second_method} UGX ${split_second_amount.toLocaleString()}${isSplitCredit && buyer_name ? ` - ${buyer_name}` : ""})`;
+        description = `POS Sale (SPLIT: ${formatSplitLabel(split_first_method)} UGX ${split_cash_amount.toLocaleString()} + ${formatSplitLabel(split_second_method)} UGX ${split_second_amount.toLocaleString()}${isSplitCredit && buyer_name ? ` - ${buyer_name}` : ""})`;
       } else if (isCredit) {
         const creditBuyer = (buyer_name || "Customer").trim();
         description = paid > 0
@@ -5397,8 +5448,8 @@ const checkoutHandlerFn = async (req, res) => {
       }
 
       const orderResult = await q(
-        "INSERT INTO pos_orders (cashier_id, total_amount, transaction_id, payment_method, amount_paid, buyer_name, buyer_phone, served_by, waiter_id, invoice_number, discount_amount, client_uuid, split_cash_amount, split_second_amount, split_second_method) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [cashier_id, effectiveOrderTotal, transaction_id, effectivePaymentMethod, paid, buyer_name || null, buyer_phone || null, effectiveServedBy || null, effectiveWaiterId || null, invoice_number, discount_amount, trimmedUuid, split_cash_amount, split_second_amount, split_second_method]
+        "INSERT INTO pos_orders (cashier_id, total_amount, transaction_id, payment_method, amount_paid, buyer_name, buyer_phone, served_by, waiter_id, invoice_number, discount_amount, client_uuid, split_cash_amount, split_second_amount, split_second_method, split_first_method) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [cashier_id, effectiveOrderTotal, transaction_id, effectivePaymentMethod, paid, buyer_name || null, buyer_phone || null, effectiveServedBy || null, effectiveWaiterId || null, invoice_number, discount_amount, trimmedUuid, split_cash_amount, split_second_amount, split_second_method, split_first_method || "CASH"]
       );
       const pos_order_id = orderResult.lastID;
 
@@ -5547,6 +5598,7 @@ function ensureCashierShiftsSchema(callback) {
     db.run("UPDATE cashier_shifts SET status = 'CLOSED' WHERE end_time IS NOT NULL AND status = 'OPEN'", () => {});
     db.run("ALTER TABLE cashier_shifts ADD COLUMN cashier_name TEXT", () => {});
     db.run("ALTER TABLE cashier_shifts ADD COLUMN register_name TEXT", () => {});
+    db.run("ALTER TABLE pos_orders ADD COLUMN split_first_method TEXT DEFAULT 'CASH'", () => {});
 
     // Ensure store_tills table exists for configurable tills
     db.run(`CREATE TABLE IF NOT EXISTS store_tills (
@@ -5714,12 +5766,18 @@ async function computeShiftSummary(startTime, endTime = null, startCash = 0, cou
           COALESCE(SUM(total_amount), 0) as total_sales,
           COALESCE(SUM(CASE
             WHEN (payment_method = 'CASH' OR payment_method = 'DISCOUNT') THEN total_amount
-            WHEN payment_method = 'SPLIT' THEN COALESCE(split_cash_amount, 0)
+            WHEN payment_method = 'SPLIT' THEN (
+              (CASE WHEN COALESCE(NULLIF(split_first_method, ''), 'CASH') = 'CASH' THEN COALESCE(split_cash_amount, 0) ELSE 0 END) +
+              (CASE WHEN split_second_method = 'CASH' THEN COALESCE(split_second_amount, 0) ELSE 0 END)
+            )
             WHEN payment_method = 'CREDIT' THEN COALESCE(amount_paid, 0)
             ELSE 0 END), 0) as cash_sales,
           COALESCE(SUM(CASE
-            WHEN payment_method = 'MOBILE MONEY' THEN total_amount
-            WHEN payment_method = 'SPLIT' AND (split_second_method = 'MOBILE MONEY' OR split_second_method = 'MOMO') THEN COALESCE(split_second_amount, 0)
+            WHEN payment_method IN ('MOBILE MONEY', 'MOMO', 'CARD') THEN total_amount
+            WHEN payment_method = 'SPLIT' THEN (
+              (CASE WHEN COALESCE(NULLIF(split_first_method, ''), 'CASH') IN ('MOBILE MONEY', 'MOMO', 'CARD') THEN COALESCE(split_cash_amount, 0) ELSE 0 END) +
+              (CASE WHEN split_second_method IN ('MOBILE MONEY', 'MOMO', 'CARD') THEN COALESCE(split_second_amount, 0) ELSE 0 END)
+            )
             ELSE 0 END), 0) as momo_sales,
           COALESCE(SUM(CASE WHEN payment_method IN ('COD','INVOICE') THEN total_amount ELSE 0 END), 0) as invoice_collected,
           COALESCE(SUM(discount_amount), 0) as discount_amount
@@ -6633,18 +6691,27 @@ app.get("/api/reports/sme-cashier", authenticateToken, (req, res) => {
       COALESCE(SUM(po.total_amount), 0) as total_sales,
       COALESCE(SUM(CASE
         WHEN (po.payment_method = 'CASH' OR po.payment_method = 'DISCOUNT') THEN po.total_amount
-        WHEN po.payment_method = 'SPLIT' THEN COALESCE(po.split_cash_amount, 0)
+        WHEN po.payment_method = 'SPLIT' THEN (
+          (CASE WHEN COALESCE(NULLIF(po.split_first_method, ''), 'CASH') = 'CASH' THEN COALESCE(po.split_cash_amount, 0) ELSE 0 END) +
+          (CASE WHEN po.split_second_method = 'CASH' THEN COALESCE(po.split_second_amount, 0) ELSE 0 END)
+        )
         WHEN po.payment_method = 'CREDIT' THEN COALESCE(po.amount_paid, 0)
         ELSE 0 END), 0) as cash_sales,
       COALESCE(SUM(CASE
-        WHEN po.payment_method = 'MOBILE MONEY' THEN po.total_amount
-        WHEN po.payment_method = 'SPLIT' AND (po.split_second_method = 'MOBILE MONEY' OR po.split_second_method = 'MOMO') THEN COALESCE(po.split_second_amount, 0)
+        WHEN po.payment_method IN ('MOBILE MONEY', 'MOMO', 'CARD') THEN po.total_amount
+        WHEN po.payment_method = 'SPLIT' THEN (
+          (CASE WHEN COALESCE(NULLIF(po.split_first_method, ''), 'CASH') IN ('MOBILE MONEY', 'MOMO', 'CARD') THEN COALESCE(po.split_cash_amount, 0) ELSE 0 END) +
+          (CASE WHEN po.split_second_method IN ('MOBILE MONEY', 'MOMO', 'CARD') THEN COALESCE(po.split_second_amount, 0) ELSE 0 END)
+        )
         ELSE 0 END), 0) as momo_sales,
       COALESCE(SUM(CASE
         WHEN po.payment_method = 'CREDIT' THEN COALESCE(po.amount_paid, 0)
         WHEN po.payment_method IN ('COD', 'INVOICE') THEN 0
         WHEN po.payment_method = 'DISCOUNT' THEN po.total_amount
-        WHEN po.payment_method = 'SPLIT' THEN (COALESCE(po.split_cash_amount, 0) + CASE WHEN po.split_second_method NOT IN ('CREDIT', 'COD', 'INVOICE') THEN COALESCE(po.split_second_amount, 0) ELSE 0 END)
+        WHEN po.payment_method = 'SPLIT' THEN (
+          (CASE WHEN COALESCE(NULLIF(po.split_first_method, ''), 'CASH') NOT IN ('CREDIT', 'COD', 'INVOICE') THEN COALESCE(po.split_cash_amount, 0) ELSE 0 END) +
+          (CASE WHEN po.split_second_method NOT IN ('CREDIT', 'COD', 'INVOICE') THEN COALESCE(po.split_second_amount, 0) ELSE 0 END)
+        )
         ELSE po.total_amount
       END), 0) as total_income
     FROM pos_orders po
@@ -9315,15 +9382,20 @@ app.post("/api/pos_orders/:id/cod-received", authenticateToken, async (req, res)
 
     let transactionData = null;
     const paymentMethod = (req.body && req.body.payment_method) ? String(req.body.payment_method).toUpperCase() : "CASH";
-    const splitCashAmount = paymentMethod === "SPLIT" ? (parseFloat(req.body.split_cash_amount) || 0) : 0;
-    const splitSecondAmount = paymentMethod === "SPLIT" ? (parseFloat(req.body.split_second_amount) || 0) : 0;
-    const splitSecondMethod = paymentMethod === "SPLIT" ? String(req.body.split_second_method || "MOBILE MONEY").toUpperCase() : "";
+    let splitFirstMethod = paymentMethod === "SPLIT" ? String(req.body.split_first_method || "CASH").toUpperCase() : "";
+    let splitCashAmount = paymentMethod === "SPLIT" ? (parseFloat(req.body.split_first_amount !== undefined ? req.body.split_first_amount : req.body.split_cash_amount) || 0) : 0;
+    let splitSecondAmount = paymentMethod === "SPLIT" ? (parseFloat(req.body.split_second_amount) || 0) : 0;
+    let splitSecondMethod = paymentMethod === "SPLIT" ? String(req.body.split_second_method || "MOBILE MONEY").toUpperCase() : "";
+    if (paymentMethod === "SPLIT" && splitFirstMethod !== "CASH" && splitSecondMethod === "CASH") {
+      [splitFirstMethod, splitSecondMethod] = [splitSecondMethod, splitFirstMethod];
+      [splitCashAmount, splitSecondAmount] = [splitSecondAmount, splitCashAmount];
+    }
     const isCredit = paymentMethod === "CREDIT" || (paymentMethod === "SPLIT" && splitSecondMethod === "CREDIT");
     const amountPaid = req.body && req.body.amount_paid !== undefined ? parseFloat(req.body.amount_paid) || 0 : null;
     const buyerNameInput = req.body && req.body.buyer_name ? String(req.body.buyer_name).trim() : null;
     const buyerPhoneInput = req.body && req.body.buyer_phone ? String(req.body.buyer_phone).trim() : null;
     const desc = paymentMethod === "SPLIT"
-      ? `POS Sale (SPLIT: Cash UGX ${splitCashAmount.toLocaleString()} + ${splitSecondMethod} UGX ${splitSecondAmount.toLocaleString()})`
+      ? `POS Sale (SPLIT: ${splitFirstMethod || "Cash"} UGX ${splitCashAmount.toLocaleString()} + ${splitSecondMethod} UGX ${splitSecondAmount.toLocaleString()})`
       : (isCredit ? "POS Sale (CREDIT)" : `POS Sale (${paymentMethod})`);
 
     await db.withTransaction(async (q) => {
@@ -9352,7 +9424,7 @@ app.post("/api/pos_orders/:id/cod-received", authenticateToken, async (req, res)
 
       const isSplitCredit = paymentMethod === "SPLIT" && splitSecondMethod === "CREDIT";
       const orderDesc = paymentMethod === "SPLIT"
-        ? `POS Sale (SPLIT: Cash UGX ${splitCashAmount.toLocaleString()} + ${splitSecondMethod} UGX ${splitSecondAmount.toLocaleString()}${isSplitCredit && effBuyerName ? ` - ${effBuyerName}` : ""})`
+        ? `POS Sale (SPLIT: ${splitFirstMethod || "Cash"} UGX ${splitCashAmount.toLocaleString()} + ${splitSecondMethod} UGX ${splitSecondAmount.toLocaleString()}${isSplitCredit && effBuyerName ? ` - ${effBuyerName}` : ""})`
         : (isCredit ? (effectivePaid > 0 ? `POS Sale (CREDIT: ${effBuyerName} paid UGX ${effectivePaid.toLocaleString()})` : `POS Sale (CREDIT: ${effBuyerName})`) : `POS Sale (${paymentMethod})`);
 
       await q("UPDATE deliveries SET status = ? WHERE order_id = ?", ["Delivered", row.pos_order_id]);
@@ -9369,7 +9441,7 @@ app.post("/api/pos_orders/:id/cod-received", authenticateToken, async (req, res)
       ]);
 
       await q(
-        "UPDATE pos_orders SET cashier_id = ?, amount_paid = ?, payment_method = ?, buyer_name = ?, buyer_phone = ?, split_cash_amount = ?, split_second_amount = ?, split_second_method = ?, order_date = ? WHERE id = ?",
+        "UPDATE pos_orders SET cashier_id = ?, amount_paid = ?, payment_method = ?, buyer_name = ?, buyer_phone = ?, split_cash_amount = ?, split_second_amount = ?, split_second_method = ?, split_first_method = ?, order_date = ? WHERE id = ?",
         [
           req.user.id,
           effectivePaid,
@@ -9379,6 +9451,7 @@ app.post("/api/pos_orders/:id/cod-received", authenticateToken, async (req, res)
           splitCashAmount,
           splitSecondAmount,
           splitSecondMethod,
+          splitFirstMethod || "CASH",
           now,
           row.pos_order_id
         ]

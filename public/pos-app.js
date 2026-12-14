@@ -738,7 +738,7 @@ function renderOrderCart() {
 // Payment Modal Controller
 let selectedPaymentMethod = 'CASH';
 
-function openPaymentModal() {
+function openPaymentModal(defaultMethod = 'CASH') {
     if (currentCart.length === 0) {
         alert('Please add at least one dish or item to the order.');
         return;
@@ -747,8 +747,15 @@ function openPaymentModal() {
     const curr = companyData.currency || 'Sh';
     const total = calculateCartTotal();
     document.getElementById('pay-modal-total').textContent = `${total.toLocaleString()} ${curr}`;
-    document.getElementById('pay-tendered-input').value = total;
-    calculateChange();
+
+    const btnMap = {
+        CASH: 'pay-method-cash',
+        MOMO: 'pay-method-momo',
+        CARD: 'pay-method-card',
+        SPLIT: 'pay-method-split'
+    };
+    const targetBtn = document.getElementById(btnMap[defaultMethod] || 'pay-method-cash');
+    setPaymentMethod(defaultMethod, targetBtn);
 
     openModal('payment-modal');
 }
@@ -757,18 +764,134 @@ function calculateCartTotal() {
     return currentCart.reduce((sum, item) => sum + (item.price * item.qty), 0);
 }
 
+function formatSplitMethodLabel(m) {
+    const up = String(m || '').toUpperCase();
+    if (up === 'MOBILE MONEY' || up === 'MOMO') return 'Mobile Money';
+    if (up === 'CARD') return 'Visa / Card';
+    if (up === 'CREDIT') return 'Credit';
+    return 'Cash';
+}
+
 function setPaymentMethod(method, element) {
     selectedPaymentMethod = method;
     document.querySelectorAll('#payment-modal .cat-pill-btn').forEach(b => b.classList.remove('active'));
-    element.classList.add('active');
+    if (element) element.classList.add('active');
 
+    const singleSec = document.getElementById('single-payment-section');
+    const splitSec  = document.getElementById('split-payment-section');
     const quickCashRow = document.getElementById('quick-cash-row');
-    if (method === 'CASH' || method === 'SPLIT') {
-        quickCashRow.style.display = 'flex';
-    } else {
-        quickCashRow.style.display = 'none';
-        document.getElementById('pay-tendered-input').value = calculateCartTotal();
+    const total = calculateCartTotal();
+
+    if (method === 'SPLIT') {
+        if (singleSec) singleSec.style.display = 'none';
+        if (splitSec) splitSec.style.display = 'block';
+
+        const m1El = document.getElementById('split-method-1');
+        const m2El = document.getElementById('split-method-2');
+        if (m1El && m2El && m1El.value === m2El.value) {
+            m2El.value = m1El.value === 'CASH' ? 'CARD' : 'CASH';
+        }
+        applyEvenSplit();
+        setTimeout(() => document.getElementById('split-amount-1')?.focus(), 40);
+        return;
+    }
+
+    if (splitSec) splitSec.style.display = 'none';
+    if (singleSec) singleSec.style.display = 'block';
+
+    if (method === 'CASH') {
+        if (quickCashRow) quickCashRow.style.display = 'flex';
+        document.getElementById('pay-tendered-input').value = total;
         calculateChange();
+    } else {
+        if (quickCashRow) quickCashRow.style.display = 'none';
+        document.getElementById('pay-tendered-input').value = total;
+        calculateChange();
+    }
+}
+
+function applyEvenSplit() {
+    const total = calculateCartTotal();
+    const half1 = Math.floor(total / 2);
+    const half2 = total - half1;
+    const a1El = document.getElementById('split-amount-1');
+    const a2El = document.getElementById('split-amount-2');
+    if (a1El) a1El.value = half1;
+    if (a2El) a2El.value = half2;
+    updateSplitBalanceDisplay();
+}
+
+function swapSplitMethods() {
+    const m1El = document.getElementById('split-method-1');
+    const m2El = document.getElementById('split-method-2');
+    const a1El = document.getElementById('split-amount-1');
+    const a2El = document.getElementById('split-amount-2');
+    if (!m1El || !m2El) return;
+    [m1El.value, m2El.value] = [m2El.value, m1El.value];
+    if (a1El && a2El) [a1El.value, a2El.value] = [a2El.value, a1El.value];
+    updateSplitBalanceDisplay();
+}
+
+function onSplitMethodChange(changedIdx) {
+    const m1El = document.getElementById('split-method-1');
+    const m2El = document.getElementById('split-method-2');
+    if (!m1El || !m2El) return;
+    if (m1El.value === m2El.value) {
+        const all = ['CASH', 'MOBILE MONEY', 'CARD'];
+        const other = all.find(m => m !== m1El.value) || 'CARD';
+        if (changedIdx === 1) m2El.value = other;
+        else m1El.value = other;
+    }
+    updateSplitBalanceDisplay();
+}
+
+function onSplitAmountInput(sourceIdx) {
+    const total = calculateCartTotal();
+    const a1El = document.getElementById('split-amount-1');
+    const a2El = document.getElementById('split-amount-2');
+    if (!a1El || !a2El) return;
+
+    if (sourceIdx === 1) {
+        const v1 = Math.max(0, parseFloat(a1El.value) || 0);
+        a2El.value = Math.max(0, total - v1);
+    }
+    updateSplitBalanceDisplay();
+}
+
+function updateSplitBalanceDisplay() {
+    const box = document.getElementById('split-balance-box');
+    if (!box) return;
+    const curr = companyData.currency || 'Sh';
+    const total = calculateCartTotal();
+    const m1 = document.getElementById('split-method-1')?.value || 'CASH';
+    const m2 = document.getElementById('split-method-2')?.value || 'CARD';
+    const a1 = Math.max(0, parseFloat(document.getElementById('split-amount-1')?.value) || 0);
+    const a2 = Math.max(0, parseFloat(document.getElementById('split-amount-2')?.value) || 0);
+    const sum = a1 + a2;
+    const diff = sum - total;
+    const hasCash = m1 === 'CASH' || m2 === 'CASH';
+
+    if (Math.abs(diff) < 0.01) {
+        box.style.background = '#f0fdf4';
+        box.style.borderColor = '#86efac';
+        box.style.color = '#15803d';
+        box.innerHTML = `<span><i class="fa-solid fa-circle-check"></i> Exact Split (${formatSplitMethodLabel(m1)} + ${formatSplitMethodLabel(m2)})</span><span>${sum.toLocaleString()} ${curr}</span>`;
+    } else if (diff < 0) {
+        const rem = Math.abs(diff);
+        box.style.background = '#fef2f2';
+        box.style.borderColor = '#fca5a5';
+        box.style.color = '#b91c1c';
+        box.innerHTML = `<span><i class="fa-solid fa-triangle-exclamation"></i> Remaining Due</span><span>${rem.toLocaleString()} ${curr}</span>`;
+    } else if (hasCash) {
+        box.style.background = '#eff6ff';
+        box.style.borderColor = '#93c5fd';
+        box.style.color = '#1d4ed8';
+        box.innerHTML = `<span><i class="fa-solid fa-coins"></i> Cash Change to Return</span><span>${diff.toLocaleString()} ${curr}</span>`;
+    } else {
+        box.style.background = '#fffbeb';
+        box.style.borderColor = '#fcd34d';
+        box.style.color = '#b45309';
+        box.innerHTML = `<span><i class="fa-solid fa-circle-exclamation"></i> Overpaid by (no Cash selected)</span><span>+${diff.toLocaleString()} ${curr}</span>`;
     }
 }
 
@@ -802,18 +925,59 @@ async function executeOrderCheckout() {
     if (currentCart.length === 0) return;
 
     const total = calculateCartTotal();
-    const tendered = parseFloat(document.getElementById('pay-tendered-input').value) || total;
     const printKitchen = document.getElementById('kitchen-print-toggle').checked;
     const remarks = document.getElementById('order-remarks-input').value.trim();
 
-    const payload = {
+    let payload = {
         cart: currentCart,
         total_amount: total,
-        amount_paid: tendered,
+        amount_paid: total,
         payment_method: selectedPaymentMethod,
         remarks: remarks,
         print_kitchen: printKitchen
     };
+
+    if (selectedPaymentMethod === 'SPLIT') {
+        const m1 = document.getElementById('split-method-1')?.value || 'CASH';
+        const m2 = document.getElementById('split-method-2')?.value || 'CARD';
+        let a1 = Math.max(0, parseFloat(document.getElementById('split-amount-1')?.value) || 0);
+        let a2 = Math.max(0, parseFloat(document.getElementById('split-amount-2')?.value) || 0);
+
+        if (m1 === m2) {
+            alert('Please select two different payment methods for Split Pay.');
+            return;
+        }
+        if (a1 <= 0 || a2 <= 0) {
+            alert('Both payment methods must have an amount greater than 0. Or choose a single payment method instead.');
+            return;
+        }
+        const sum = a1 + a2;
+        if (sum + 0.01 < total) {
+            alert(`Split amounts (${sum.toLocaleString()}) are less than total due (${total.toLocaleString()}).`);
+            return;
+        }
+        if (sum > total + 0.01) {
+            const excess = sum - total;
+            if (m1 === 'CASH' && a1 >= excess) {
+                a1 = Math.max(0, a1 - excess);
+            } else if (m2 === 'CASH' && a2 >= excess) {
+                a2 = Math.max(0, a2 - excess);
+            } else {
+                alert('Non-cash split total cannot exceed the order total.');
+                return;
+            }
+        }
+
+        payload.split_first_method = m1;
+        payload.split_first_amount = a1;
+        payload.split_cash_amount = m1 === 'CASH' ? a1 : (m2 === 'CASH' ? a2 : a1);
+        payload.split_second_method = m2;
+        payload.split_second_amount = a2;
+        payload.amount_paid = total;
+    } else {
+        const tendered = parseFloat(document.getElementById('pay-tendered-input').value) || total;
+        payload.amount_paid = tendered;
+    }
 
     try {
         const res = await fetch('/api/pos/orders', {
@@ -3634,6 +3798,16 @@ function renderReceiptModal(r) {
     const totalAmt = parseFloat(r.order_total_amount || r.amount || 0).toLocaleString();
     const paidAmt = parseFloat(r.order_amount_paid !== undefined ? r.order_amount_paid : r.amount).toLocaleString();
 
+    const payMethodRaw = (r.order_payment_method || r.type || 'CASH').toUpperCase();
+    let paymentDisplay = escapeHtml(r.order_payment_method || r.type || 'CASH');
+    if (payMethodRaw === 'SPLIT' && (Number(r.split_cash_amount || 0) > 0 || Number(r.split_second_amount || 0) > 0)) {
+        const leg1Method = formatSplitMethodLabel(r.split_first_method || 'CASH');
+        const leg2Method = formatSplitMethodLabel(r.split_second_method || 'MOBILE MONEY');
+        const leg1Amt = Number(r.split_cash_amount || 0).toLocaleString();
+        const leg2Amt = Number(r.split_second_amount || 0).toLocaleString();
+        paymentDisplay = `SPLIT (${escapeHtml(leg1Method)}: ${leg1Amt} ${curr} + ${escapeHtml(leg2Method)}: ${leg2Amt} ${curr})`;
+    }
+
     contentEl.innerHTML = `
         <div style="text-align:center; margin-bottom:12px;">
             <div style="font-size:1.15rem; font-weight:800; letter-spacing:0.5px;">${escapeHtml(brand)}</div>
@@ -3646,7 +3820,7 @@ function renderReceiptModal(r) {
             <div><strong>Date:</strong> ${dateStr}</div>
             <div><strong>Cashier:</strong> ${escapeHtml(cashier)}</div>
             <div><strong>Customer:</strong> ${escapeHtml(buyer)}</div>
-            <div><strong>Payment:</strong> ${escapeHtml(r.order_payment_method || r.type || 'CASH')}</div>
+            <div><strong>Payment:</strong> ${paymentDisplay}</div>
         </div>
 
         ${itemsHtml}
@@ -4659,7 +4833,7 @@ async function openExactShiftModal(shiftId) {
             } else {
                 ordTbody.innerHTML = orders.map(o => {
                     const timeStr = o.created_at ? new Date(o.created_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '—';
-                    const pmColors = { CASH:'#0284c7', MOMO:'#8b5cf6', SPLIT:'#f59e0b' };
+                    const pmColors = { CASH:'#0284c7', MOMO:'#8b5cf6', 'MOBILE MONEY':'#8b5cf6', CARD:'#0f766e', SPLIT:'#f59e0b' };
                     const pm = (o.payment_method||'').toUpperCase();
                     return `<tr>
                         <td style="font-weight:600;color:var(--primary);">#${o.receipt_no || o.id}</td>

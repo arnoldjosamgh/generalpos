@@ -7,4 +7,4 @@ Allow: /premium-theme.css
 Allow: /skeu-patch.css
 Allow: /favicon.png
 
-Sitemap: https://jomishsuite.onrender.com/sitemap.xml
+Sitemap: https://generalpos.onrender.com/sitemap.xml

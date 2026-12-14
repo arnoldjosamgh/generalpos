@@ -1,7 +1,7 @@
 const BASE_URL =
   window.location.protocol === "file:" ||
   window.location.hostname.includes("github.io")
-    ? "https://jomish-business-suite.onrender.com"
+    ? "https://generalpos.onrender.com"
     : "";
 window.API_URL = `${BASE_URL}/api`;
 const API_URL = window.API_URL;

@@ -3,12 +3,12 @@
 // Handles: Offline caching + Push Notifications
 // ============================================================
 
-const CACHE_NAME = 'jomish-v11';
+const CACHE_NAME = 'jomish-v12';
 const STATIC_ASSETS = [
     '/login.html',
     '/index.html',
-    '/style.css',
-    '/app.js',
+    '/pos-layout.css',
+    '/pos-app.js',
     '/offline-db.js',
     '/manifest.json',
     '/favicon.png',

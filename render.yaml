@@ -1,5 +1,5 @@
 # render.yaml — JomishPOS Multi-Environment Deployment Configuration
-# Deploy to Render.com via Blueprint: links arnoldjosamgh/jomishPOS
+# Deploy to Render.com via Blueprint: links arnoldjosamgh/generalpos
 # See: https://render.com/docs/blueprint-spec
 
 services:
@@ -9,7 +9,7 @@ services:
   # Database: neondb (Production Neon Database)
   # ─────────────────────────────────────────────────────────────
   - type: web
-    name: jomish-pos
+    name: generalpos
     branch: main
     env: node
     region: oregon
@@ -21,6 +21,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: APP_URL
+        value: https://generalpos.onrender.com
       - key: NODE_OPTIONS
         value: --max-old-space-size=448  # Starter = 512 MB RAM; 448 MB heap leaves ~64 MB for OS/libuv/native modules
       - key: PORT

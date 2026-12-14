@@ -2301,18 +2301,23 @@ async function loadSystemPrintersList() {
     let printers = [];
     let defaultPrinter = null;
 
-    // Try local server first (where Windows printers actually live), then same-origin
+    // Try local printer bridge only when already on localhost or explicitly configured on HTTP
     const isAlreadyLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    const localPort = localStorage.getItem('jomish_local_port') || '3000';
-    const printerEndpoints = isAlreadyLocal
+    const isHttps = window.location.protocol === 'https:';
+    const configuredLocalPort = localStorage.getItem('jomish_local_port');
+    const printerEndpoints = (isAlreadyLocal || (isHttps && !configuredLocalPort))
         ? ['/api/system/printers']
-        : [`http://localhost:${localPort}/api/system/printers`, '/api/system/printers'];
+        : [`http://localhost:${configuredLocalPort || '3000'}/api/system/printers`, '/api/system/printers'];
 
     for (const endpoint of printerEndpoints) {
         try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 1800);
             const res = await fetch(endpoint, {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('jomish_token')}` }
+                headers: { 'Authorization': `Bearer ${localStorage.getItem('jomish_token')}` },
+                signal: ctrl.signal
             });
+            clearTimeout(timer);
             if (res.ok) {
                 const data = await res.json();
                 printers = data.printers || [];

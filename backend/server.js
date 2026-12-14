@@ -130,7 +130,11 @@ if (!JWT_SECRET) {
   console.error("[FATAL] JWT_SECRET environment variable is required in production. Set it in your .env or hosting dashboard and restart.");
   process.exit(1);
 }
-const bonjour = new Bonjour();
+const IS_CLOUD_ENV = Boolean(process.env.RENDER || process.env.RAILWAY_ENVIRONMENT || process.env.NODE_ENV === "production");
+let bonjour = null;
+if (!IS_CLOUD_ENV) {
+  try { bonjour = new Bonjour(); } catch (_) {}
+}
 
 // Ensure local product uploads directory exists
 const UPLOADS_DIR = path.join(APP_BASE_DIR, "public", "uploads", "products");
@@ -240,7 +244,12 @@ process.on("unhandledRejection", (reason, promise) => {
 });
 
 // Middleware
-app.use(cors());
+app.use(cors({
+  origin: true,
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Tenant-Prefix"]
+}));
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 // Note: /api/system/restore uses raw streaming (req.on('data')), bypassing json middleware
@@ -279,7 +288,7 @@ if (process.env.DATABASE_URL || process.env.NODE_ENV === "production") {
       const serviceUrl = process.env.RENDER_EXTERNAL_URL ||
         process.env.APP_URL ||
         (process.env.RENDER_SERVICE_NAME ? `https://${process.env.RENDER_SERVICE_NAME}.onrender.com` : null) ||
-        (process.env.NODE_ENV === "production" ? "https://jomish-pos.onrender.com" : null);
+        (process.env.NODE_ENV === "production" ? "https://generalpos.onrender.com" : null);
 
       if (serviceUrl) {
         try {
@@ -311,12 +320,16 @@ const RATE_LIMIT_EXCLUDED = [
   "/api/system/status",
 ];
 app.use("/api/", (req, res, next) => {
+  if (req.method === "OPTIONS") return next();
   // Skip read-only and heartbeat endpoints
   if (RATE_LIMIT_EXCLUDED.some(p => req.path.startsWith(p.replace("/api", "")))) {
     return next();
   }
+  // Key by authenticated token slice when present so remote mobile CGNAT users on shared IPs don't throttle each other
+  const auth = req.headers["authorization"] || "";
   const ip = req.ip || req.headers["x-forwarded-for"]?.split(",")[0].trim() || req.socket?.remoteAddress || "unknown";
-  if (rateLimit("api_" + ip, 1200, 60 * 1000)) {
+  const bucketKey = auth.length > 20 ? "api_tok_" + auth.slice(-16) : "api_ip_" + ip;
+  if (rateLimit(bucketKey, 1200, 60 * 1000)) {
     return res
       .status(429)
       .json({ error: "Too many requests. Please wait a moment." });
@@ -336,7 +349,13 @@ app.get("/googlef539f58ae5281262.html", (req, res) => {
   res.send("google-site-verification: googlef539f58ae5281262.html");
 });
 
-// Serve Frontend
+// Clean entry routes & Static Frontend
+app.get("/", (req, res) => {
+  res.sendFile(path.join(APP_BASE_DIR, "public", "index.html"));
+});
+app.get("/login", (req, res) => {
+  res.sendFile(path.join(APP_BASE_DIR, "public", "login.html"));
+});
 app.use(express.static(path.join(APP_BASE_DIR, "public")));
 
 // ---- Barcode Auto-Assignment Engine ----
@@ -712,7 +731,8 @@ app.post("/api/login", async (req, res) => {
         JWT_SECRET,
         { expiresIn: "30d" }
       );
-      res.cookie("jomish_auth", token, { httpOnly: true, secure: false, sameSite: "lax", maxAge: 30 * 24 * 60 * 60 * 1000 });
+      const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+      res.cookie("jomish_auth", token, { httpOnly: true, secure: isHttps, sameSite: "lax", maxAge: 30 * 24 * 60 * 60 * 1000 });
       return res.json({ token, role: "TECH", name: techName, permissions: techPerms, user_id: 9999, prefix });
     }
     return res.status(401).json({ error: "Invalid tech credentials" });
@@ -899,7 +919,8 @@ app.post("/api/login", async (req, res) => {
     JWT_SECRET,
     { expiresIn: "30d" }
   );
-  res.cookie("jomish_auth", token, { httpOnly: true, secure: false, sameSite: "lax", maxAge: 30 * 24 * 60 * 60 * 1000 });
+  const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+  res.cookie("jomish_auth", token, { httpOnly: true, secure: isHttps, sameSite: "lax", maxAge: 30 * 24 * 60 * 60 * 1000 });
   return res.json({
     token,
     role: foundUser.role,
@@ -9996,15 +10017,19 @@ server
       }
     });
 
-    // Broadcast service via mDNS (Bonjour)
-    bonjour.publish({
-      name: config.mDNS_name || "business-system",
-      type: "http",
-      port: PORT,
-    });
-    console.log(
-      `Service advertised as ${config.mDNS_name || "business-system"}.local`,
-    );
+    // Broadcast service via mDNS (Bonjour) only on local LAN runs (not in cloud containers)
+    if (bonjour) {
+      try {
+        bonjour.publish({
+          name: config.mDNS_name || "business-system",
+          type: "http",
+          port: PORT,
+        });
+        console.log(
+          `Service advertised locally as ${config.mDNS_name || "business-system"}.local`,
+        );
+      } catch (_) {}
+    }
   })
   .on("error", (err) => {
     if (err.code === "EADDRINUSE") {

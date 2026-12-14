@@ -5537,7 +5537,6 @@ const checkoutHandlerFn = async (req, res) => {
     }
 
     // ── 4. Emit real-time updates (tenant-isolated) ──────────────────────────
-    const currentSchema = getSchema();
     emitAndBust("transactions", "finance_summary");
     emitAndBust("products", "products");
     emitToTenant(currentSchema, "db_updated", { module: "pos" });
